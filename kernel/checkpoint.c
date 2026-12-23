@@ -685,8 +685,12 @@ static int kfs_cp_flush_nit(struct kfs_sb_info *sbi, u64 new_cp_ver,
 
 		for (nid = first_nid; nid < last_nid; nid++) {
 			struct kfs_nit_entry *de;
+			unsigned long xa_idx;
 
-			ne = xa_load(&sbi->nit_xa, nid);
+			err = kfs_nid_to_index(nid, &xa_idx);
+			if (err)
+				break;
+			ne = xa_load(&sbi->nit_xa, xa_idx);
 			if (!ne)
 				continue;
 
@@ -696,6 +700,8 @@ static int kfs_cp_flush_nit(struct kfs_sb_info *sbi, u64 new_cp_ver,
 			de->gen = cpu_to_le32(ne->gen);
 			de->flags = cpu_to_le32(ne->flags);
 		}
+		if (err)
+			break;
 
 		memset(&blk->hdr, 0, sizeof(blk->hdr));
 		blk->hdr.magic = cpu_to_le32(KFS_MAGIC_META);

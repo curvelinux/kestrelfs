@@ -770,12 +770,17 @@ int kfs_nit_lookup(struct kfs_sb_info *sbi, u64 nid,
 		   struct kfs_nit_cache_entry *out)
 {
 	struct kfs_nit_cache_entry *nce;
+	unsigned long xa_idx;
+	int ret;
 
 	if (nid == KFS_INVALID_NID || nid >= sbi->max_nid)
 		return -EINVAL;
+	ret = kfs_nid_to_index(nid, &xa_idx);
+	if (ret)
+		return ret;
 
 	down_read(&sbi->nit_rwsem);
-	nce = xa_load(&sbi->nit_xa, (unsigned long)nid);
+	nce = xa_load(&sbi->nit_xa, xa_idx);
 	if (nce) {
 		*out = *nce;
 	} else {
@@ -793,6 +798,7 @@ int kfs_nit_update(struct kfs_sb_info *sbi, u64 nid, u64 ino, u64 blk_addr,
 		   u32 gen, u32 flags)
 {
 	struct kfs_nit_cache_entry *nce;
+	unsigned long xa_idx;
 	u64 old_blk = KFS_NULL_BLKADDR;
 	int ret = 0;
 
@@ -800,9 +806,12 @@ int kfs_nit_update(struct kfs_sb_info *sbi, u64 nid, u64 ino, u64 blk_addr,
 		return -EINVAL;
 	if (blk_addr != KFS_NULL_BLKADDR && !kfs_is_valid_main_blk(sbi, blk_addr))
 		return -EINVAL;
+	ret = kfs_nid_to_index(nid, &xa_idx);
+	if (ret)
+		return ret;
 
 	down_write(&sbi->nit_rwsem);
-	nce = xa_load(&sbi->nit_xa, (unsigned long)nid);
+	nce = xa_load(&sbi->nit_xa, xa_idx);
 	if (!nce) {
 		nce = kzalloc(sizeof(*nce), GFP_NOFS);
 		if (!nce) {
@@ -811,8 +820,7 @@ int kfs_nit_update(struct kfs_sb_info *sbi, u64 nid, u64 ino, u64 blk_addr,
 		}
 		nce->nid = nid;
 		INIT_LIST_HEAD(&nce->prefree_list);
-		ret = xa_err(xa_store(&sbi->nit_xa, (unsigned long)nid,
-				      nce, GFP_NOFS));
+		ret = xa_err(xa_store(&sbi->nit_xa, xa_idx, nce, GFP_NOFS));
 		if (ret) {
 			kfree(nce);
 			goto out_unlock;
@@ -869,11 +877,16 @@ int kfs_nid_alloc(struct kfs_sb_info *sbi, u64 ino, u64 *nid_out, u16 *gen_out)
 	for (i = 0; i < span; i++) {
 		u64 cand = start + i;
 		struct kfs_nit_cache_entry *nce;
+		unsigned long xa_idx;
 
 		if (cand >= max_nid)
 			cand -= span;
 
-		nce = xa_load(&sbi->nit_xa, (unsigned long)cand);
+		ret = kfs_nid_to_index(cand, &xa_idx);
+		if (ret)
+			goto out_unlock;
+
+		nce = xa_load(&sbi->nit_xa, xa_idx);
 		if (nce) {
 			if (nce->prefree || (nce->flags & KFS_NIT_FLAG_PREFREE))
 				continue;
@@ -887,8 +900,8 @@ int kfs_nid_alloc(struct kfs_sb_info *sbi, u64 ino, u64 *nid_out, u16 *gen_out)
 			}
 			nce->nid = cand;
 			INIT_LIST_HEAD(&nce->prefree_list);
-			ret = xa_err(xa_store(&sbi->nit_xa, (unsigned long)cand,
-					      nce, GFP_NOFS));
+			ret = xa_err(xa_store(&sbi->nit_xa, xa_idx, nce,
+					      GFP_NOFS));
 			if (ret) {
 				kfree(nce);
 				goto out_unlock;
@@ -920,13 +933,18 @@ out_unlock:
 int kfs_nid_free(struct kfs_sb_info *sbi, u64 nid)
 {
 	struct kfs_nit_cache_entry *nce;
+	unsigned long xa_idx;
 	u64 old_blk = KFS_NULL_BLKADDR;
+	int ret;
 
 	if (nid < KFS_FIRST_FREE_NID || nid >= sbi->max_nid)
 		return -EINVAL;
+	ret = kfs_nid_to_index(nid, &xa_idx);
+	if (ret)
+		return ret;
 
 	down_write(&sbi->nit_rwsem);
-	nce = xa_load(&sbi->nit_xa, (unsigned long)nid);
+	nce = xa_load(&sbi->nit_xa, xa_idx);
 	if (!nce) {
 		up_write(&sbi->nit_rwsem);
 		return 0;
@@ -1555,6 +1573,7 @@ static int kfs_load_nit_table(struct kfs_sb_info *sbi, void *buf,
 			u64 ino, baddr;
 			u32 gen, flags;
 			struct kfs_nit_cache_entry *nce;
+			unsigned long xa_idx;
 
 			if (nid >= max_nid)
 				break;
@@ -1597,8 +1616,14 @@ static int kfs_load_nit_table(struct kfs_sb_info *sbi, void *buf,
 				live_nodes++;
 			}
 
-			ret = xa_err(xa_store(&sbi->nit_xa, (unsigned long)nid,
-					      nce, GFP_KERNEL));
+			ret = kfs_nid_to_index(nid, &xa_idx);
+			if (ret) {
+				list_del_init(&nce->prefree_list);
+				kfree(nce);
+				return ret;
+			}
+			ret = xa_err(xa_store(&sbi->nit_xa, xa_idx, nce,
+					      GFP_KERNEL));
 			if (ret) {
 				list_del_init(&nce->prefree_list);
 				kfree(nce);

@@ -15,7 +15,7 @@ LIBKESTREL_A   := $(LIBKESTREL_DIR)/libkestrel.a
 BINS := abi_audit corrupt_fuzzer rfr_nid_gen_test ext_validate_test rfr_node_hop_test \
 	userspace_hardening_test posix_torture fsx_kestrel \
 	fsstress_kestrel crash_workload powerfail_sim protocol_model_check \
-	inode_unpack_validate
+	inode_unpack_validate nid_index_bounds
 
 .PHONY: all check clean
 
@@ -26,6 +26,9 @@ $(LIBKESTREL_A):
 
 abi_audit: abi_audit.c ../include/kfs_format.h
 	$(CC) $(CPPFLAGS) $(C11FLAGS) -pedantic $(LDFLAGS) -o $@ abi_audit.c
+
+nid_index_bounds: nid_index_bounds.c ../include/kfs_format.h
+	$(CC) $(CPPFLAGS) $(C11FLAGS) -pedantic $(LDFLAGS) -o $@ nid_index_bounds.c
 
 inode_unpack_validate: inode_unpack_validate.c ../include/kfs_format.h
 	$(CC) $(CPPFLAGS) $(C11FLAGS) -pedantic $(LDFLAGS) -o $@ inode_unpack_validate.c

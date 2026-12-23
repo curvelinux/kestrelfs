@@ -28,6 +28,7 @@ resize.kestrel
 scrub.kestrel
 defrag.kestrel
 tests/abi_audit
+tests/nid_index_bounds
 tests/inode_unpack_validate
 tests/corrupt_fuzzer
 tests/ext_validate_test
@@ -38,6 +39,8 @@ tests/crash_workload
 tests/powerfail_sim
 tests/protocol_model_check
 tests/rfr_node_hop_test
+tests/userspace_hardening_test
+tests/ext_sibling_walk_test
 
 # Test images & editor backups
 *.img

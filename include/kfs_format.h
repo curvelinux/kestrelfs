@@ -523,6 +523,34 @@ static inline __u16 kfs_nid_gen_gen(__u64 nid_gen)
 	return (__u16)(nid_gen >> KFS_NID_GEN_SHIFT);
 }
 
+/*
+ * True when nid can be stored in an index_bits-wide unsigned index.
+ * Kernel nit_xa keys, node_inode page-cache offsets, and VFS i_ino are
+ * unsigned long / pgoff_t, which are 32-bit on 32-bit kernels. 48-bit
+ * NIDs therefore require a 64-bit index; truncating would alias distinct
+ * nodes onto the same cache slot.
+ */
+static inline bool kfs_nid_fits_index_bits(__u64 nid, unsigned int index_bits)
+{
+	if (index_bits < 1U || index_bits > 64U)
+		return false;
+	if (index_bits == 64U)
+		return true;
+	return nid < (1ULL << index_bits);
+}
+
+/*
+ * Addressable NIDs are 0 .. max_nid-1. max_nid itself is an exclusive
+ * bound and need not fit in the index type.
+ */
+static inline bool kfs_max_nid_fits_index_bits(__u64 max_nid,
+					      unsigned int index_bits)
+{
+	if (max_nid <= KFS_FIRST_FREE_NID)
+		return false;
+	return kfs_nid_fits_index_bits(max_nid - 1ULL, index_bits);
+}
+
 /* Inode flags (kfs_inode.flags). */
 #define KFS_INODE_INLINE_DATA		(1ULL << 0)
 #define KFS_INODE_INLINE_DENTRY		(1ULL << 1)
