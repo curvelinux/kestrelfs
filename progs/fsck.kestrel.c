@@ -1128,7 +1128,7 @@ static int pass0_superblock(struct fsck_ctx *ctx)
 	struct kfs_super_block sbs[3];
 	bool valid[3] = { false, false, false };
 	bool has_sb2 = false;
-	char err[128];
+	char err[128] = "";
 	int best = -1;
 	uint64_t tail_blk = 0;
 
@@ -1369,10 +1369,30 @@ static int pass0_checkpoint(struct fsck_ctx *ctx)
 	min_nit_bm = (ctx->req_nit_blks + 7U) / 8U;
 	ctx->sit_ver_bm_bytes = kfs_le32_to_cpu(ctx->cp.sit_ver_bitmap_bytes);
 	ctx->nit_ver_bm_bytes = kfs_le32_to_cpu(ctx->cp.nit_ver_bitmap_bytes);
-	if (ctx->sit_ver_bm_bytes < min_sit_bm)
-		ctx->sit_ver_bm_bytes = min_sit_bm;
-	if (ctx->nit_ver_bm_bytes < min_nit_bm)
-		ctx->nit_ver_bm_bytes = min_nit_bm;
+	{
+		uint32_t max_sit_bm = (ctx->sit_blocks_per_slot + 7U) / 8U;
+		uint32_t max_nit_bm = (ctx->nit_blocks_per_slot + 7U) / 8U;
+		uint32_t bm_blks_chk =
+			kfs_le32_to_cpu(ftrs[ctx->active_cp_pack].bitmap_blocks);
+
+		if (ctx->sit_ver_bm_bytes < min_sit_bm ||
+		    ctx->sit_ver_bm_bytes > max_sit_bm ||
+		    ctx->nit_ver_bm_bytes < min_nit_bm ||
+		    ctx->nit_ver_bm_bytes > max_nit_bm) {
+			fprintf(stderr,
+				"fsck: fatal: invalid CP version bitmap sizes (sit=%u nit=%u)\n",
+				ctx->sit_ver_bm_bytes, ctx->nit_ver_bm_bytes);
+			return -EINVAL;
+		}
+		if (bm_blks_chk == 0 &&
+		    (uint64_t)ctx->sit_ver_bm_bytes +
+		    (uint64_t)ctx->nit_ver_bm_bytes >
+		    KFS_CP_INLINE_BITMAP_BYTES) {
+			fprintf(stderr,
+				"fsck: fatal: inline CP bitmaps exceed header capacity\n");
+			return -EINVAL;
+		}
+	}
 
 	ctx->sit_ver_bm = calloc(1, ctx->sit_ver_bm_bytes ? ctx->sit_ver_bm_bytes : 1);
 	ctx->nit_ver_bm = calloc(1, ctx->nit_ver_bm_bytes ? ctx->nit_ver_bm_bytes : 1);

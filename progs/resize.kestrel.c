@@ -154,7 +154,7 @@ int main(int argc, char **argv)
 	uint64_t added_segs, new_cp_ver;
 	uint8_t *sit_bm = NULL, *nit_bm = NULL;
 	uint8_t zero_blk[KFS_BLOCK_SIZE];
-	char err[128];
+	char err[128] = "";
 	int rc = 0;
 
 	memset(zero_blk, 0, sizeof(zero_blk));
