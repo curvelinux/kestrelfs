@@ -29,6 +29,7 @@ scrub.kestrel
 defrag.kestrel
 tests/abi_audit
 tests/corrupt_fuzzer
+tests/ext_validate_test
 tests/posix_torture
 tests/fsx_kestrel
 tests/fsstress_kestrel

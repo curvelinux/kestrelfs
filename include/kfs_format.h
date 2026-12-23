@@ -593,6 +593,47 @@ struct kfs_extent {
 KFS_STATIC_ASSERT(sizeof(struct kfs_extent) == 32,
 		  "kfs_extent must be 32B");
 
+/*
+ * True when an on-disk mapped extent is well-formed and its entire physical
+ * range lies in the Main Area. Callers must not pass synthesized hole maps
+ * (physical_blk == KFS_NULL_BLKADDR): holes are implicit and never stored as
+ * on-disk extents. Unwritten extents still carry a real Main Area mapping.
+ */
+static inline bool kfs_extent_mapping_ok(__u64 logical_blk, __u64 physical_blk,
+					 __u32 len, __u16 flags,
+					 __u64 main_blkaddr,
+					 __u64 segment_count_main)
+{
+	__u64 main_span, main_end, last_phys;
+	__u32 max_len;
+
+	if (len == 0)
+		return false;
+
+	max_len = (flags & KFS_EXT_CSUM_VALID) ? KFS_CSUM_PER_BLOCK :
+						 KFS_EXT_MAX_LEN_NOCSUM;
+	if (len > max_len)
+		return false;
+
+	if (logical_blk > (~(__u64)0) - (__u64)len)
+		return false;
+	if (physical_blk > (~(__u64)0) - (__u64)len)
+		return false;
+
+	main_span = segment_count_main << KFS_BLOCKS_PER_SEG_SHIFT;
+	if (main_blkaddr > (~(__u64)0) - main_span)
+		return false;
+	main_end = main_blkaddr + main_span;
+	last_phys = physical_blk + (__u64)len - 1ULL;
+
+	if (physical_blk < main_blkaddr || physical_blk >= main_end)
+		return false;
+	if (last_phys < main_blkaddr || last_phys >= main_end)
+		return false;
+
+	return true;
+}
+
 struct kfs_ext_idx {
 	__le64 logical_blk;	/* [0..7]   Min logical_blk in subtree */
 	__le64 child_nid_gen;	/* [8..15]  48b child NID + 16b gen */
