@@ -377,6 +377,51 @@ static inline bool kfs_is_valid_main_blk(const struct kfs_sb_info *sbi,
 	return blkaddr >= sbi->main_blkaddr && blkaddr < end;
 }
 
+/*
+ * Validate a lookup result before any consumer submits a data bio.
+ * Synthesized holes (physical_blk == KFS_NULL_BLKADDR) are left unchanged so
+ * sparse files, trailing holes, and inline promotion keep working. Mapped and
+ * unwritten extents must have a legal length and a Main Area physical range.
+ */
+static inline int kfs_validate_ext_map(const struct kfs_sb_info *sbi,
+				       const struct kfs_ext_map *map)
+{
+	if (!map)
+		return -EINVAL;
+	if (map->physical_blk == KFS_NULL_BLKADDR)
+		return 0;
+	if (!kfs_extent_mapping_ok(map->logical_blk, map->physical_blk,
+				   map->len, map->flags, sbi->main_blkaddr,
+				   sbi->segment_count_main))
+		return -EUCLEAN;
+	return 0;
+}
+
+/* Resolve one logical block inside a mapped extent to a Main Area address. */
+static inline int kfs_ext_map_pblk(const struct kfs_sb_info *sbi,
+				   const struct kfs_ext_map *map, u64 lblk,
+				   u64 *pblk_out)
+{
+	u64 pblk;
+	int ret;
+
+	ret = kfs_validate_ext_map(sbi, map);
+	if (ret)
+		return ret;
+	if (map->physical_blk == KFS_NULL_BLKADDR)
+		return -ENOENT;
+	if (lblk < map->logical_blk ||
+	    lblk - map->logical_blk >= map->len)
+		return -EUCLEAN;
+
+	pblk = map->physical_blk + (lblk - map->logical_blk);
+	if (!kfs_is_valid_main_blk(sbi, pblk))
+		return -EUCLEAN;
+	if (pblk_out)
+		*pblk_out = pblk;
+	return 0;
+}
+
 static inline void kfs_bump_ext_seq(struct kfs_inode_info *ki)
 {
 	atomic64_inc(&ki->ext_seq);
