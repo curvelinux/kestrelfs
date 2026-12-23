@@ -272,7 +272,11 @@ static int kfs_read_folio_csum_verified(struct inode *inode,
 		}
 
 		{
-			u64 pblk = map.physical_blk + (lblk - map.logical_blk);
+			u64 pblk;
+
+			ret = kfs_ext_map_pblk(sbi, &map, lblk, &pblk);
+			if (ret)
+				break;
 
 			ret = kfs_read_data_blk(sbi, pblk, buf);
 			if (ret)
@@ -432,14 +436,31 @@ static int kfs_iomap_begin_dio_write(struct inode *inode, loff_t pos,
 		return ret;
 	}
 
+	ret = kfs_validate_ext_map(sbi, &map);
+	if (ret) {
+		up_read(&sbi->cp_rwsem);
+		return ret;
+	}
+
 	/* Adaptive IPU path for unchecksummed conventional overwrites. */
 	if (map.physical_blk != KFS_NULL_BLKADDR &&
 	    !(map.flags & KFS_EXT_UNWRITTEN) &&
 	    kfs_can_ipu(sbi, inode, map.physical_blk + (lblk - map.logical_blk))) {
-		u64 pblk = map.physical_blk + (lblk - map.logical_blk);
-		u32 avail = (u32)(map.logical_blk + map.len - lblk);
+		u64 pblk;
+		u32 avail;
+
+		ret = kfs_ext_map_pblk(sbi, &map, lblk, &pblk);
+		if (ret) {
+			up_read(&sbi->cp_rwsem);
+			return ret;
+		}
+		avail = (u32)(map.logical_blk + map.len - lblk);
 
 		run = min(nr_blks, avail);
+		if (run == 0 || !kfs_is_valid_main_blk(sbi, pblk + run - 1)) {
+			up_read(&sbi->cp_rwsem);
+			return -EUCLEAN;
+		}
 		iomap->type = IOMAP_MAPPED;
 		iomap->addr = pblk << KFS_BLOCK_SHIFT;
 		iomap->offset = lblk << KFS_BLOCK_SHIFT;
@@ -454,10 +475,21 @@ static int kfs_iomap_begin_dio_write(struct inode *inode, loff_t pos,
 	if (map.physical_blk != KFS_NULL_BLKADDR &&
 	    (map.flags & KFS_EXT_UNWRITTEN) &&
 	    !kfs_inode_has_data_csum(ki)) {
-		u64 pblk = map.physical_blk + (lblk - map.logical_blk);
-		u32 avail = (u32)(map.logical_blk + map.len - lblk);
+		u64 pblk;
+		u32 avail;
+
+		ret = kfs_ext_map_pblk(sbi, &map, lblk, &pblk);
+		if (ret) {
+			up_read(&sbi->cp_rwsem);
+			return ret;
+		}
+		avail = (u32)(map.logical_blk + map.len - lblk);
 
 		run = min(nr_blks, avail);
+		if (run == 0 || !kfs_is_valid_main_blk(sbi, pblk + run - 1)) {
+			up_read(&sbi->cp_rwsem);
+			return -EUCLEAN;
+		}
 		iomap->type = IOMAP_UNWRITTEN;
 		iomap->addr = pblk << KFS_BLOCK_SHIFT;
 		iomap->offset = lblk << KFS_BLOCK_SHIFT;
@@ -545,6 +577,10 @@ static int kfs_iomap_begin(struct inode *inode, loff_t pos, loff_t length,
 	iomap->bdev = kfs_data_bdev(sbi);
 	kfs_iomap_set_folio_ops(iomap, &kfs_iomap_folio_ops);
 	iomap->validity_cookie = cookie;
+
+	ret = kfs_validate_ext_map(sbi, &map);
+	if (ret)
+		return ret;
 
 	if (map.physical_blk == KFS_NULL_BLKADDR) {
 		bool want_delalloc = (flags & IOMAP_WRITE) &&
@@ -743,11 +779,23 @@ static int kfs_writeback_map_blocks(struct iomap_writepage_ctx *wpc,
 		return ret;
 	}
 
+	ret = kfs_validate_ext_map(sbi, &map);
+	if (ret) {
+		up_read(&sbi->cp_rwsem);
+		return ret;
+	}
+
 	/* Adaptive IPU for unchecksummed conventional overwrites. */
 	if (map.physical_blk != KFS_NULL_BLKADDR &&
 	    !(map.flags & KFS_EXT_UNWRITTEN) &&
 	    kfs_can_ipu(sbi, inode, map.physical_blk + (lblk - map.logical_blk))) {
-		u64 pblk = map.physical_blk + (lblk - map.logical_blk);
+		u64 pblk;
+
+		ret = kfs_ext_map_pblk(sbi, &map, lblk, &pblk);
+		if (ret) {
+			up_read(&sbi->cp_rwsem);
+			return ret;
+		}
 
 		wpc->iomap.type = IOMAP_MAPPED;
 		wpc->iomap.addr = pblk << KFS_BLOCK_SHIFT;
@@ -763,7 +811,13 @@ static int kfs_writeback_map_blocks(struct iomap_writepage_ctx *wpc,
 	if (map.physical_blk != KFS_NULL_BLKADDR &&
 	    (map.flags & KFS_EXT_UNWRITTEN) &&
 	    !kfs_inode_has_data_csum(ki)) {
-		u64 pblk = map.physical_blk + (lblk - map.logical_blk);
+		u64 pblk;
+
+		ret = kfs_ext_map_pblk(sbi, &map, lblk, &pblk);
+		if (ret) {
+			up_read(&sbi->cp_rwsem);
+			return ret;
+		}
 
 		wpc->iomap.type = IOMAP_UNWRITTEN;
 		wpc->iomap.addr = pblk << KFS_BLOCK_SHIFT;
@@ -1631,11 +1685,24 @@ static long kfs_preallocate_range(struct inode *inode, loff_t offset,
 		if (ret)
 			break;
 
+		ret = kfs_validate_ext_map(sbi, &map);
+		if (ret)
+			break;
+
 		if (map.physical_blk != KFS_NULL_BLKADDR) {
+			if (map.len == 0 ||
+			    map.logical_blk + map.len < map.logical_blk) {
+				ret = -EUCLEAN;
+				break;
+			}
 			cur = min(end_blk, map.logical_blk + map.len);
 			continue;
 		}
 
+		if (map.len == 0) {
+			ret = -EUCLEAN;
+			break;
+		}
 		hole_end = min(end_blk, cur + map.len);
 		while (cur < hole_end && run < KFS_BLOCKS_PER_SEG) {
 			u64 pblk = KFS_NULL_BLKADDR;
