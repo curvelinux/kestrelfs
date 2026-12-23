@@ -392,6 +392,31 @@ static int kfs_ext_next_leaf_start(struct inode *inode, u64 next_nid,
 	return 0;
 }
 
+/*
+ * Fail closed if any on-disk extent in the current leaf is malformed.
+ * Checking the whole leaf (not only the covering slot) keeps wraparound
+ * lengths from hiding behind kfs_leaf_search()'s end-key comparison.
+ */
+static int kfs_validate_leaf_extents(struct kfs_sb_info *sbi,
+				     const struct kfs_extent *exts, u16 count)
+{
+	u16 i;
+
+	for (i = 0; i < count; i++) {
+		struct kfs_ext_map map;
+
+		kfs_ext_to_map(&exts[i], &map);
+		if (kfs_validate_ext_map(sbi, &map)) {
+			kfs_handle_error(sbi,
+				"corrupt extent lblk=%llu pblk=%llu len=%u flags=0x%x",
+				map.logical_blk, map.physical_blk, map.len,
+				map.flags);
+			return -EUCLEAN;
+		}
+	}
+	return 0;
+}
+
 static int kfs_ext_lookup_locked(struct inode *inode, u64 logical_blk,
 				 struct kfs_ext_map *map)
 {
@@ -427,6 +452,12 @@ static int kfs_ext_lookup_locked(struct inode *inode, u64 logical_blk,
 
 		raw = kmap_local_folio(folio, 0);
 		exts = (const struct kfs_extent *)raw->payload;
+		ret = kfs_validate_leaf_extents(sbi, exts, ki->i_ext_count);
+		if (ret) {
+			kunmap_local(raw);
+			kfs_node_folio_put(folio, false);
+			return ret;
+		}
 		pos = kfs_leaf_search(exts, ki->i_ext_count, logical_blk);
 		if (pos < ki->i_ext_count) {
 			u64 e_start = le64_to_cpu(exts[pos].logical_blk);
@@ -452,6 +483,12 @@ static int kfs_ext_lookup_locked(struct inode *inode, u64 logical_blk,
 
 		node = kmap_local_folio(folio, 0);
 		entries = le16_to_cpu(node->nhdr.entries);
+		ret = kfs_validate_leaf_extents(sbi, node->body.leaf, entries);
+		if (ret) {
+			kunmap_local(node);
+			kfs_node_folio_put(folio, false);
+			return ret;
+		}
 		pos = kfs_leaf_search(node->body.leaf, entries, logical_blk);
 		if (pos < entries) {
 			u64 e_start = le64_to_cpu(node->body.leaf[pos].logical_blk);
