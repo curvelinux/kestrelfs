@@ -590,6 +590,73 @@ KFS_STATIC_ASSERT(sizeof(struct kfs_csum_block) == 4096,
 #define KFS_DIR_SLOTS_PER_BLOCK		166U
 #define KFS_DIR_BITMAP_BYTES		24U	/* 192 bits >= 166 slots */
 #define KFS_DIR_MAX_DEPTH		63U
+/*
+ * Kernel MLHT implementation limit. Directory lookup/readdir shift by
+ * dir_depth, and kernel/dir.c already fails closed above this value.
+ * On-disk ABI still documents KFS_DIR_MAX_DEPTH (63) for mkfs/fsck.
+ */
+#define KFS_DIR_MLHT_MAX_DEPTH		16U
+
+/* POSIX st_mode type bits; numeric so this header stays independent of sys/stat.h. */
+#define KFS_S_IFMT			0170000U
+#define KFS_S_IFSOCK			0140000U
+#define KFS_S_IFLNK			0120000U
+#define KFS_S_IFREG			0100000U
+#define KFS_S_IFBLK			0060000U
+#define KFS_S_IFDIR			0040000U
+#define KFS_S_IFCHR			0020000U
+#define KFS_S_IFIFO			0010000U
+
+#define KFS_NSEC_PER_SEC		1000000000U
+#define KFS_INODE_NSEC_MAX		(KFS_NSEC_PER_SEC - 1U)
+
+/*
+ * Inode unpack helpers shared by the kernel driver and host-side tests.
+ * Supported S_IFMT values match mkfs, fsck, and kernel create/mknod.
+ */
+static inline bool kfs_inode_mode_supported(__u32 mode)
+{
+	switch (mode & KFS_S_IFMT) {
+	case KFS_S_IFREG:
+	case KFS_S_IFDIR:
+	case KFS_S_IFCHR:
+	case KFS_S_IFBLK:
+	case KFS_S_IFIFO:
+	case KFS_S_IFSOCK:
+	case KFS_S_IFLNK:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static inline bool kfs_inode_mode_is_dir(__u32 mode)
+{
+	return (mode & KFS_S_IFMT) == KFS_S_IFDIR;
+}
+
+/*
+ * Directories must stay within the kernel MLHT depth. Non-directories leave
+ * dir_depth unused: mkfs zeros the field, fsck does not require zero, so a
+ * non-zero value on a non-directory is not rejected here.
+ */
+static inline bool kfs_inode_dir_depth_valid(__u32 mode, __u32 dir_depth)
+{
+	if (!kfs_inode_mode_is_dir(mode))
+		return true;
+	return dir_depth <= KFS_DIR_MLHT_MAX_DEPTH;
+}
+
+/*
+ * On-disk nsec is an unsigned 32-bit field. Clamp into the timespec range
+ * [0, 999999999] rather than rejecting the inode: fsck does not treat
+ * out-of-range nsec as corrupt, and Linux VFS timestamps require a valid
+ * nanosecond component.
+ */
+static inline __u32 kfs_inode_clamp_nsec(__u32 nsec)
+{
+	return nsec > KFS_INODE_NSEC_MAX ? KFS_INODE_NSEC_MAX : nsec;
+}
 
 enum kfs_file_type {
 	KFS_FT_UNKNOWN	= 0,

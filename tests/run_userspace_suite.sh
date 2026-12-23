@@ -20,12 +20,13 @@ ABI_AUDIT="$SCRIPT_DIR/abi_audit"
 MODEL_CHK="$SCRIPT_DIR/protocol_model_check"
 FUZZER="$SCRIPT_DIR/corrupt_fuzzer"
 RFR_GEN_TEST="$SCRIPT_DIR/rfr_nid_gen_test"
+INODE_UNPACK_TEST="$SCRIPT_DIR/inode_unpack_validate"
 
 # Build missing userspace tools or test binaries if needed.
 if [ ! -x "$MKFS" ] || [ ! -x "$DUMP" ] || [ ! -x "$FSCK" ] || [ ! -x "$TUNE" ] || [ ! -x "$RESIZE" ]; then
     make -C "$REPO_ROOT" CC="${CC:-cc}" lib progs
 fi
-if [ ! -x "$ABI_AUDIT" ] || [ ! -x "$MODEL_CHK" ] || [ ! -x "$FUZZER" ] || [ ! -x "$RFR_GEN_TEST" ]; then
+if [ ! -x "$ABI_AUDIT" ] || [ ! -x "$MODEL_CHK" ] || [ ! -x "$FUZZER" ] || [ ! -x "$RFR_GEN_TEST" ] || [ ! -x "$INODE_UNPACK_TEST" ]; then
     make -C "$SCRIPT_DIR" CC="${CC:-cc}" all
 fi
 
@@ -36,6 +37,7 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 
 echo "=== [1/8] ABI layout & constant audit ==="
 "$ABI_AUDIT"
+"$INODE_UNPACK_TEST"
 
 echo "=== [2/8] Crash-protocol model checker ==="
 "$MODEL_CHK"
