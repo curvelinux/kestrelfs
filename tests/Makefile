@@ -12,7 +12,7 @@ LDFLAGS  ?=
 LIBKESTREL_DIR := ../libkestrel
 LIBKESTREL_A   := $(LIBKESTREL_DIR)/libkestrel.a
 
-BINS := abi_audit corrupt_fuzzer rfr_nid_gen_test ext_validate_test \
+BINS := abi_audit corrupt_fuzzer rfr_nid_gen_test ext_validate_test rfr_node_hop_test \
 	posix_torture fsx_kestrel fsstress_kestrel crash_workload \
 	powerfail_sim protocol_model_check
 
@@ -34,6 +34,9 @@ rfr_nid_gen_test: rfr_nid_gen_test.c $(LIBKESTREL_A) ../include/kfs_format.h
 
 ext_validate_test: ext_validate_test.c ../include/kfs_format.h
 	$(CC) $(CPPFLAGS) $(C11FLAGS) -pedantic $(LDFLAGS) -o $@ ext_validate_test.c
+
+rfr_node_hop_test: rfr_node_hop_test.c ../include/kfs_format.h
+	$(CC) $(CPPFLAGS) $(C11FLAGS) -pedantic $(LDFLAGS) -o $@ rfr_node_hop_test.c
 
 posix_torture: posix_torture.c ../include/kfs_format.h
 	$(CC) $(CPPFLAGS) $(GNUFLAGS) $(LDFLAGS) -o $@ posix_torture.c

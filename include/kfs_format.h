@@ -369,6 +369,52 @@ enum kfs_seg_state {
 #define KFS_SEG_GC_LOCKED		(1U << 0)
 #define KFS_SEG_ZNS_FULL		(1U << 1)
 
+/*
+ * Writer-side RFR node-log hop policy (kfs_alloc_from_curseg):
+ *   - next_blkaddr is the immediately following block of the current segment, or
+ *   - block 0 of a different Main Area segment after the current segment filled.
+ * Recovery may enter a successor only when its checkpoint SIT state is FREE
+ * (the allocator claims free_segmap only) or PREFREE (empty, CP N+1 barrier).
+ * SEALED/ACTIVE destinations, non-block-0 jumps, and intra-segment skips fail.
+ */
+static inline bool kfs_rfr_seg_reset_ok(__u8 state)
+{
+	return state == KFS_SEG_FREE || state == KFS_SEG_PREFREE;
+}
+
+static inline bool kfs_rfr_node_hop_ok(__u64 main_blkaddr,
+				       __u64 segment_count_main,
+				       __u64 cur_blk,
+				       __u64 next_blk,
+				       __u8 next_seg_state)
+{
+	__u64 main_blks, cur_rel, next_rel, cur_seg, next_seg;
+	__u16 cur_off, next_off;
+
+	if (next_blk == KFS_NULL_BLKADDR || segment_count_main == 0)
+		return false;
+	if (cur_blk < main_blkaddr || next_blk < main_blkaddr)
+		return false;
+
+	main_blks = segment_count_main << KFS_BLOCKS_PER_SEG_SHIFT;
+	cur_rel = cur_blk - main_blkaddr;
+	next_rel = next_blk - main_blkaddr;
+	if (cur_rel >= main_blks || next_rel >= main_blks)
+		return false;
+
+	cur_seg = cur_rel >> KFS_BLOCKS_PER_SEG_SHIFT;
+	next_seg = next_rel >> KFS_BLOCKS_PER_SEG_SHIFT;
+	cur_off = (__u16)(cur_rel & (KFS_BLOCKS_PER_SEG - 1U));
+	next_off = (__u16)(next_rel & (KFS_BLOCKS_PER_SEG - 1U));
+
+	if (next_seg == cur_seg)
+		return next_blk == cur_blk + 1ULL;
+
+	if (cur_off != (KFS_BLOCKS_PER_SEG - 1U) || next_off != 0)
+		return false;
+	return kfs_rfr_seg_reset_ok(next_seg_state);
+}
+
 #define KFS_SIT_ENTRIES_PER_BLOCK	42U
 #define KFS_SIT_BITMAP_BYTES		64U	/* 512 blocks / 8 */
 
