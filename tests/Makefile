@@ -18,7 +18,7 @@ BINS := abi_audit corrupt_fuzzer rfr_nid_gen_test ext_validate_test \
 
 .PHONY: all check clean
 
-all: $(BINS)
+all: $(BINS) ext_sibling_walk_test
 
 $(LIBKESTREL_A):
 	$(MAKE) -C $(LIBKESTREL_DIR) CC="$(CC)" AR="$(AR)" CFLAGS="$(C11FLAGS)"
@@ -53,8 +53,12 @@ powerfail_sim: powerfail_sim.c
 protocol_model_check: model/protocol_model_check.c ../include/kfs_format.h
 	$(CC) $(CPPFLAGS) $(C11FLAGS) -pedantic $(LDFLAGS) -o $@ model/protocol_model_check.c
 
+ext_sibling_walk_test: ext_sibling_walk_test.c ../include/kfs_format.h
+	$(CC) $(CPPFLAGS) $(C11FLAGS) -pedantic $(LDFLAGS) -o $@ ext_sibling_walk_test.c
+
 check: all
 	sh ./run_userspace_suite.sh
+	./ext_sibling_walk_test
 
 clean:
-	rm -f $(BINS)
+	rm -f $(BINS) ext_sibling_walk_test

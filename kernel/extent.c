@@ -536,6 +536,79 @@ int kfs_ext_lookup(struct inode *inode, u64 logical_blk,
 }
 
 /*
+ * Load sibling leaf @nid and return its entry count plus first logical_blk.
+ * Releases the folio before returning so Rank 8 is never nested.
+ */
+static int kfs_ext_leaf_first_key(struct inode *inode, u64 nid,
+				  u16 *entries_out, u64 *first_key_out)
+{
+	struct kfs_sb_info *sbi = KFS_SB(inode->i_sb);
+	struct folio *folio;
+	const struct kfs_ext_node *node;
+	u16 entries;
+
+	folio = kfs_node_folio_get(sbi, nid, KFS_BLK_EXT_NODE);
+	if (IS_ERR(folio))
+		return PTR_ERR(folio);
+
+	node = kmap_local_folio(folio, 0);
+	entries = le16_to_cpu(node->nhdr.entries);
+	if (le64_to_cpu(node->nhdr.owner_ino) != inode->i_ino ||
+	    le16_to_cpu(node->nhdr.level) != 0 ||
+	    entries > KFS_EXT_LEAF_MAX) {
+		kunmap_local(node);
+		kfs_node_folio_put(folio, false);
+		kfs_handle_error(sbi,
+			"corrupt sibling ext_node nid=%llu ino=%llu",
+			nid, (u64)inode->i_ino);
+		return -EUCLEAN;
+	}
+
+	*entries_out = entries;
+	*first_key_out = (entries > 0) ?
+		le64_to_cpu(node->body.leaf[0].logical_blk) : 0;
+	kunmap_local(node);
+	kfs_node_folio_put(folio, false);
+	return 0;
+}
+
+/*
+ * Follow @next_nid from leaf @cur_nid, requiring strictly increasing keys.
+ * On success *@next_start_out is the next leaf's first logical_blk.
+ */
+static int kfs_ext_advance_sibling_leaf(struct inode *inode, u64 cur_nid,
+					u16 cur_entries, u64 cur_last_lblk,
+					u64 next_nid, u64 *next_start_out)
+{
+	struct kfs_sb_info *sbi = KFS_SB(inode->i_sb);
+	u16 next_entries = 0;
+	u64 next_first = 0;
+	int ret;
+
+	if (next_nid == KFS_INVALID_NID) {
+		*next_start_out = U64_MAX;
+		return 0;
+	}
+
+	ret = kfs_ext_leaf_first_key(inode, next_nid, &next_entries,
+				     &next_first);
+	if (ret)
+		return ret;
+
+	if (!kfs_ext_sibling_hop_ok(cur_nid, next_nid, cur_entries,
+				    cur_last_lblk, next_entries, next_first)) {
+		kfs_handle_error(sbi,
+			"corrupt extent sibling hop ino=%llu cur_nid=%llu next_nid=%llu cur_last=%llu next_first=%llu entries=%u/%u",
+			(u64)inode->i_ino, cur_nid, next_nid, cur_last_lblk,
+			next_first, cur_entries, next_entries);
+		return -EUCLEAN;
+	}
+
+	*next_start_out = next_first;
+	return 0;
+}
+
+/*
  * Check whether two adjacent extents (left immediately preceding right) can be
  * coalesced while honoring the KFS_CSUM_PER_BLOCK == 1008 cap on checksummed
  * extents.
@@ -1354,45 +1427,97 @@ static bool kfs_ext_csum_nid_in_use(struct inode *inode, u64 csum_nid)
 		}
 
 		leaf_nid = kfs_nid_gen_nid(child_nid_gen);
-		while (leaf_nid != KFS_INVALID_NID && steps < sbi->max_nid) {
-			const struct kfs_ext_node *node;
-			u16 entries;
-			u64 next_nid;
-			bool found = false;
+		{
+			u64 prev_nid = KFS_INVALID_NID;
+			u64 prev_last_lblk = 0;
+			bool have_prev = false;
 
-			steps++;
-			folio = kfs_node_folio_get(sbi, leaf_nid,
-						   KFS_BLK_EXT_NODE);
-			if (IS_ERR(folio))
-				return true;
-			node = kmap_local_folio(folio, 0);
-			if (le64_to_cpu(node->nhdr.owner_ino) != inode->i_ino ||
-			    le16_to_cpu(node->nhdr.level) != 0) {
+			while (leaf_nid != KFS_INVALID_NID) {
+				const struct kfs_ext_node *node;
+				u16 entries;
+				u64 next_nid;
+				u64 first_lblk;
+				u64 last_lblk;
+				bool found = false;
+
+				if (steps >= sbi->max_nid) {
+					kfs_handle_error(sbi,
+						"extent sibling chain exceeds max_nid ino=%llu nid=%llu",
+						(u64)inode->i_ino, leaf_nid);
+					return true;
+				}
+				steps++;
+				folio = kfs_node_folio_get(sbi, leaf_nid,
+							   KFS_BLK_EXT_NODE);
+				if (IS_ERR(folio))
+					return true;
+				node = kmap_local_folio(folio, 0);
+				if (le64_to_cpu(node->nhdr.owner_ino) !=
+					    inode->i_ino ||
+				    le16_to_cpu(node->nhdr.level) != 0) {
+					kunmap_local(node);
+					kfs_node_folio_put(folio, false);
+					return true;
+				}
+				entries = le16_to_cpu(node->nhdr.entries);
+				if (entries == 0 ||
+				    entries > KFS_EXT_LEAF_MAX) {
+					kunmap_local(node);
+					kfs_node_folio_put(folio, false);
+					kfs_handle_error(sbi,
+						"corrupt extent leaf nid=%llu ino=%llu entries=%u",
+						leaf_nid, (u64)inode->i_ino,
+						entries);
+					return true;
+				}
+				first_lblk = le64_to_cpu(
+					node->body.leaf[0].logical_blk);
+				last_lblk = le64_to_cpu(
+					node->body.leaf[entries - 1].logical_blk);
+				if (have_prev &&
+				    !kfs_ext_sibling_hop_ok(prev_nid, leaf_nid,
+							    1, prev_last_lblk,
+							    entries,
+							    first_lblk)) {
+					kunmap_local(node);
+					kfs_node_folio_put(folio, false);
+					kfs_handle_error(sbi,
+						"non-monotonic extent sibling chain ino=%llu nid=%llu first=%llu prev_last=%llu",
+						(u64)inode->i_ino, leaf_nid,
+						first_lblk, prev_last_lblk);
+					return true;
+				}
+				for (i = 0; i < entries; i++) {
+					const struct kfs_extent *e =
+						&node->body.leaf[i];
+
+					if ((le16_to_cpu(e->flags) &
+					     KFS_EXT_CSUM_VALID) &&
+					    kfs_nid_gen_nid(le64_to_cpu(
+						    e->csum_nid_gen)) ==
+					    csum_nid) {
+						found = true;
+						break;
+					}
+				}
+				next_nid = le64_to_cpu(node->nhdr.next_nid);
 				kunmap_local(node);
 				kfs_node_folio_put(folio, false);
-				return true;
-			}
-			entries = min_t(u16, le16_to_cpu(node->nhdr.entries),
-					KFS_EXT_LEAF_MAX);
-			for (i = 0; i < entries; i++) {
-				const struct kfs_extent *e = &node->body.leaf[i];
 
-				if ((le16_to_cpu(e->flags) & KFS_EXT_CSUM_VALID) &&
-				    kfs_nid_gen_nid(le64_to_cpu(e->csum_nid_gen)) ==
-				    csum_nid) {
-					found = true;
-					break;
+				if (found)
+					return true;
+				if (next_nid != KFS_INVALID_NID &&
+				    next_nid == leaf_nid) {
+					kfs_handle_error(sbi,
+						"extent sibling self-cycle ino=%llu nid=%llu",
+						(u64)inode->i_ino, leaf_nid);
+					return true;
 				}
+				prev_nid = leaf_nid;
+				prev_last_lblk = last_lblk;
+				have_prev = true;
+				leaf_nid = next_nid;
 			}
-			next_nid = le64_to_cpu(node->nhdr.next_nid);
-			kunmap_local(node);
-			kfs_node_folio_put(folio, false);
-
-			if (found)
-				return true;
-			if (next_nid == leaf_nid)
-				break;
-			leaf_nid = next_nid;
 		}
 	}
 
@@ -1412,6 +1537,7 @@ static int kfs_ext_punch_range_locked(struct inode *inode, u64 start_blk,
 	struct kfs_sb_info *sbi = KFS_SB(inode->i_sb);
 	struct kfs_inode_info *ki = KFS_I(inode);
 	u64 cursor = start_blk;
+	u64 sibling_from_nid = KFS_INVALID_NID;
 
 	while (cursor < end_blk && ki->i_ext_count > 0) {
 		struct kfs_ext_path path;
@@ -1459,24 +1585,50 @@ static int kfs_ext_punch_range_locked(struct inode *inode, u64 start_blk,
 		pos = kfs_leaf_search(exts, count, cursor);
 		if (pos >= count) {
 			u64 next_nid = KFS_INVALID_NID;
+			u64 cur_nid = KFS_INVALID_NID;
+			u64 cur_last_lblk = 0;
 
 			if (path.depth > 0) {
 				struct kfs_ext_node *node = kaddr;
 
+				cur_nid = path.elem[path.depth].nid;
 				next_nid = le64_to_cpu(node->nhdr.next_nid);
+				if (count > KFS_EXT_LEAF_MAX) {
+					kunmap_local(kaddr);
+					kfs_node_folio_put(folio, false);
+					kfs_handle_error(sbi,
+						"corrupt extent leaf nid=%llu ino=%llu entries=%u",
+						cur_nid, (u64)inode->i_ino,
+						count);
+					return -EUCLEAN;
+				}
+				if (count > 0)
+					cur_last_lblk = le64_to_cpu(
+						exts[count - 1].logical_blk);
 			}
 			kunmap_local(kaddr);
 			kfs_node_folio_put(folio, false);
 
+			if (path.depth > 0 &&
+			    sibling_from_nid == cur_nid) {
+				kfs_handle_error(sbi,
+					"extent sibling hop made no progress ino=%llu nid=%llu cursor=%llu",
+					(u64)inode->i_ino, cur_nid, cursor);
+				return -EUCLEAN;
+			}
 			if (next_nid == KFS_INVALID_NID)
 				break;
-			ret = kfs_ext_next_leaf_start(inode, next_nid, &cursor);
+			ret = kfs_ext_advance_sibling_leaf(inode, cur_nid,
+							   count, cur_last_lblk,
+							   next_nid, &cursor);
 			if (ret)
 				return ret;
 			if (cursor >= end_blk)
 				break;
+			sibling_from_nid = cur_nid;
 			continue;
 		}
+		sibling_from_nid = KFS_INVALID_NID;
 
 		{
 			struct kfs_extent *e = &exts[pos];
@@ -1701,6 +1853,7 @@ int kfs_ext_convert_unwritten(struct inode *inode, u64 logical_blk, u32 len)
 	struct kfs_sb_info *sbi = KFS_SB(inode->i_sb);
 	u64 cursor = logical_blk;
 	u64 end_blk = logical_blk + len;
+	u64 sibling_from_nid = KFS_INVALID_NID;
 	int ret = 0;
 
 	if (len == 0)
@@ -1753,21 +1906,49 @@ int kfs_ext_convert_unwritten(struct inode *inode, u64 logical_blk, u32 len)
 		pos = kfs_leaf_search(exts, count, cursor);
 		if (pos >= count) {
 			u64 next_nid = KFS_INVALID_NID;
+			u64 cur_nid = KFS_INVALID_NID;
+			u64 cur_last_lblk = 0;
 
 			if (path.depth > 0) {
 				struct kfs_ext_node *node = kaddr;
 
+				cur_nid = path.elem[path.depth].nid;
 				next_nid = le64_to_cpu(node->nhdr.next_nid);
+				if (count > KFS_EXT_LEAF_MAX) {
+					kunmap_local(kaddr);
+					kfs_node_folio_put(folio, false);
+					kfs_handle_error(sbi,
+						"corrupt extent leaf nid=%llu ino=%llu entries=%u",
+						cur_nid, (u64)inode->i_ino,
+						count);
+					ret = -EUCLEAN;
+					break;
+				}
+				if (count > 0)
+					cur_last_lblk = le64_to_cpu(
+						exts[count - 1].logical_blk);
 			}
 			kunmap_local(kaddr);
 			kfs_node_folio_put(folio, false);
+			if (path.depth > 0 &&
+			    sibling_from_nid == cur_nid) {
+				kfs_handle_error(sbi,
+					"extent sibling hop made no progress ino=%llu nid=%llu cursor=%llu",
+					(u64)inode->i_ino, cur_nid, cursor);
+				ret = -EUCLEAN;
+				break;
+			}
 			if (next_nid == KFS_INVALID_NID)
 				break;
-			ret = kfs_ext_next_leaf_start(inode, next_nid, &cursor);
+			ret = kfs_ext_advance_sibling_leaf(inode, cur_nid,
+							   count, cur_last_lblk,
+							   next_nid, &cursor);
 			if (ret)
 				break;
+			sibling_from_nid = cur_nid;
 			continue;
 		}
+		sibling_from_nid = KFS_INVALID_NID;
 
 		{
 			struct kfs_extent *e = &exts[pos];
