@@ -353,6 +353,8 @@ static int kfs_unpack_inode(struct inode *inode, const struct kfs_inode *raw)
 	u32 xattr_len = le32_to_cpu(raw->inline_xattr_len);
 	u16 ext_depth = le16_to_cpu(raw->ext_depth);
 	u16 ext_count = le16_to_cpu(raw->ext_count);
+	u32 mode = le32_to_cpu(raw->mode);
+	u32 dir_depth = le32_to_cpu(raw->dir_depth);
 	u32 front_cap;
 	dev_t rdev;
 
@@ -392,7 +394,25 @@ static int kfs_unpack_inode(struct inode *inode, const struct kfs_inode *raw)
 		return -EUCLEAN;
 	}
 
-	inode->i_mode = le32_to_cpu(raw->mode);
+	/*
+	 * Validate type and directory depth before mutating the VFS inode so a
+	 * corrupt record cannot be wired to ops or left half-initialized.
+	 * kfs_iget() drops the new inode with iget_failed() on -EUCLEAN.
+	 */
+	if (!kfs_inode_mode_supported(mode)) {
+		kfs_handle_error(sbi,
+			"invalid inode mode=0%o on ino=%llu",
+			(unsigned int)mode, (u64)inode->i_ino);
+		return -EUCLEAN;
+	}
+	if (!kfs_inode_dir_depth_valid(mode, dir_depth)) {
+		kfs_handle_error(sbi,
+			"invalid dir_depth=%u on ino=%llu",
+			dir_depth, (u64)inode->i_ino);
+		return -EUCLEAN;
+	}
+
+	inode->i_mode = mode;
 	i_uid_write(inode, le32_to_cpu(raw->uid));
 	i_gid_write(inode, le32_to_cpu(raw->gid));
 	set_nlink(inode, le32_to_cpu(raw->nlink));
@@ -401,14 +421,14 @@ static int kfs_unpack_inode(struct inode *inode, const struct kfs_inode *raw)
 			  (KFS_BLOCK_SHIFT - SECTOR_SHIFT);
 
 	inode_set_atime(inode, le64_to_cpu(raw->atime_sec),
-			le32_to_cpu(raw->atime_nsec));
+			kfs_inode_clamp_nsec(le32_to_cpu(raw->atime_nsec)));
 	inode_set_mtime(inode, le64_to_cpu(raw->mtime_sec),
-			le32_to_cpu(raw->mtime_nsec));
+			kfs_inode_clamp_nsec(le32_to_cpu(raw->mtime_nsec)));
 	inode_set_ctime(inode, le64_to_cpu(raw->ctime_sec),
-			le32_to_cpu(raw->ctime_nsec));
+			kfs_inode_clamp_nsec(le32_to_cpu(raw->ctime_nsec)));
 
 	ki->i_crtime.tv_sec = le64_to_cpu(raw->crtime_sec);
-	ki->i_crtime.tv_nsec = le32_to_cpu(raw->crtime_nsec);
+	ki->i_crtime.tv_nsec = kfs_inode_clamp_nsec(le32_to_cpu(raw->crtime_nsec));
 
 	inode->i_generation = le32_to_cpu(raw->generation);
 	rdev = MKDEV(le32_to_cpu(raw->rdev_major),
@@ -421,7 +441,7 @@ static int kfs_unpack_inode(struct inode *inode, const struct kfs_inode *raw)
 	ki->i_inline_xattr_len = xattr_len;
 	ki->i_ext_depth = ext_depth;
 	ki->i_ext_count = ext_count;
-	ki->i_dir_depth = le32_to_cpu(raw->dir_depth);
+	ki->i_dir_depth = dir_depth;
 	ki->i_dir_hash_seed = le32_to_cpu(raw->dir_hash_seed);
 	ki->i_dir_entries = le64_to_cpu(raw->dir_entries);
 

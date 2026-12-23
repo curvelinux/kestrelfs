@@ -369,6 +369,52 @@ enum kfs_seg_state {
 #define KFS_SEG_GC_LOCKED		(1U << 0)
 #define KFS_SEG_ZNS_FULL		(1U << 1)
 
+/*
+ * Writer-side RFR node-log hop policy (kfs_alloc_from_curseg):
+ *   - next_blkaddr is the immediately following block of the current segment, or
+ *   - block 0 of a different Main Area segment after the current segment filled.
+ * Recovery may enter a successor only when its checkpoint SIT state is FREE
+ * (the allocator claims free_segmap only) or PREFREE (empty, CP N+1 barrier).
+ * SEALED/ACTIVE destinations, non-block-0 jumps, and intra-segment skips fail.
+ */
+static inline bool kfs_rfr_seg_reset_ok(__u8 state)
+{
+	return state == KFS_SEG_FREE || state == KFS_SEG_PREFREE;
+}
+
+static inline bool kfs_rfr_node_hop_ok(__u64 main_blkaddr,
+				       __u64 segment_count_main,
+				       __u64 cur_blk,
+				       __u64 next_blk,
+				       __u8 next_seg_state)
+{
+	__u64 main_blks, cur_rel, next_rel, cur_seg, next_seg;
+	__u16 cur_off, next_off;
+
+	if (next_blk == KFS_NULL_BLKADDR || segment_count_main == 0)
+		return false;
+	if (cur_blk < main_blkaddr || next_blk < main_blkaddr)
+		return false;
+
+	main_blks = segment_count_main << KFS_BLOCKS_PER_SEG_SHIFT;
+	cur_rel = cur_blk - main_blkaddr;
+	next_rel = next_blk - main_blkaddr;
+	if (cur_rel >= main_blks || next_rel >= main_blks)
+		return false;
+
+	cur_seg = cur_rel >> KFS_BLOCKS_PER_SEG_SHIFT;
+	next_seg = next_rel >> KFS_BLOCKS_PER_SEG_SHIFT;
+	cur_off = (__u16)(cur_rel & (KFS_BLOCKS_PER_SEG - 1U));
+	next_off = (__u16)(next_rel & (KFS_BLOCKS_PER_SEG - 1U));
+
+	if (next_seg == cur_seg)
+		return next_blk == cur_blk + 1ULL;
+
+	if (cur_off != (KFS_BLOCKS_PER_SEG - 1U) || next_off != 0)
+		return false;
+	return kfs_rfr_seg_reset_ok(next_seg_state);
+}
+
 #define KFS_SIT_ENTRIES_PER_BLOCK	42U
 #define KFS_SIT_BITMAP_BYTES		64U	/* 512 blocks / 8 */
 
@@ -575,6 +621,47 @@ struct kfs_extent {
 KFS_STATIC_ASSERT(sizeof(struct kfs_extent) == 32,
 		  "kfs_extent must be 32B");
 
+/*
+ * True when an on-disk mapped extent is well-formed and its entire physical
+ * range lies in the Main Area. Callers must not pass synthesized hole maps
+ * (physical_blk == KFS_NULL_BLKADDR): holes are implicit and never stored as
+ * on-disk extents. Unwritten extents still carry a real Main Area mapping.
+ */
+static inline bool kfs_extent_mapping_ok(__u64 logical_blk, __u64 physical_blk,
+					 __u32 len, __u16 flags,
+					 __u64 main_blkaddr,
+					 __u64 segment_count_main)
+{
+	__u64 main_span, main_end, last_phys;
+	__u32 max_len;
+
+	if (len == 0)
+		return false;
+
+	max_len = (flags & KFS_EXT_CSUM_VALID) ? KFS_CSUM_PER_BLOCK :
+						 KFS_EXT_MAX_LEN_NOCSUM;
+	if (len > max_len)
+		return false;
+
+	if (logical_blk > (~(__u64)0) - (__u64)len)
+		return false;
+	if (physical_blk > (~(__u64)0) - (__u64)len)
+		return false;
+
+	main_span = segment_count_main << KFS_BLOCKS_PER_SEG_SHIFT;
+	if (main_blkaddr > (~(__u64)0) - main_span)
+		return false;
+	main_end = main_blkaddr + main_span;
+	last_phys = physical_blk + (__u64)len - 1ULL;
+
+	if (physical_blk < main_blkaddr || physical_blk >= main_end)
+		return false;
+	if (last_phys < main_blkaddr || last_phys >= main_end)
+		return false;
+
+	return true;
+}
+
 struct kfs_ext_idx {
 	__le64 logical_blk;	/* [0..7]   Min logical_blk in subtree */
 	__le64 child_nid_gen;	/* [8..15]  48b child NID + 16b gen */
@@ -605,6 +692,31 @@ struct kfs_ext_node {
 KFS_STATIC_ASSERT(sizeof(struct kfs_ext_node) == 4096,
 		  "kfs_ext_node must be 4096B");
 
+/*
+ * True when a leaf sibling hop along nhdr.next_nid is well-formed.
+ *
+ * Writer-side leaf splits and mkfs packing keep sibling leaves in strictly
+ * increasing logical_blk order, unlink emptied leaves, and never point a
+ * leaf at itself. End-of-chain (next_nid == 0) is valid. A hop that repeats
+ * a NID, lands on an empty leaf, or fails to advance the key is a cycle or
+ * non-monotonic chain and must fail closed.
+ */
+static inline bool kfs_ext_sibling_hop_ok(__u64 cur_nid, __u64 next_nid,
+					  __u16 cur_entries, __u64 cur_last_lblk,
+					  __u16 next_entries,
+					  __u64 next_first_lblk)
+{
+	if (next_nid == KFS_INVALID_NID)
+		return true;
+	if (cur_nid == KFS_INVALID_NID || next_nid == cur_nid)
+		return false;
+	if (cur_entries == 0 || next_entries == 0)
+		return false;
+	if (cur_entries > KFS_EXT_LEAF_MAX || next_entries > KFS_EXT_LEAF_MAX)
+		return false;
+	return next_first_lblk > cur_last_lblk;
+}
+
 struct kfs_csum_block {
 	struct kfs_meta_hdr hdr;	/* [0..63]   KFS_BLK_CSUM */
 	__le32 csums[KFS_CSUM_PER_BLOCK]; /* [64..4095] Per-4KiB seeded CRC32C */
@@ -618,6 +730,73 @@ KFS_STATIC_ASSERT(sizeof(struct kfs_csum_block) == 4096,
 #define KFS_DIR_SLOTS_PER_BLOCK		166U
 #define KFS_DIR_BITMAP_BYTES		24U	/* 192 bits >= 166 slots */
 #define KFS_DIR_MAX_DEPTH		63U
+/*
+ * Kernel MLHT implementation limit. Directory lookup/readdir shift by
+ * dir_depth, and kernel/dir.c already fails closed above this value.
+ * On-disk ABI still documents KFS_DIR_MAX_DEPTH (63) for mkfs/fsck.
+ */
+#define KFS_DIR_MLHT_MAX_DEPTH		16U
+
+/* POSIX st_mode type bits; numeric so this header stays independent of sys/stat.h. */
+#define KFS_S_IFMT			0170000U
+#define KFS_S_IFSOCK			0140000U
+#define KFS_S_IFLNK			0120000U
+#define KFS_S_IFREG			0100000U
+#define KFS_S_IFBLK			0060000U
+#define KFS_S_IFDIR			0040000U
+#define KFS_S_IFCHR			0020000U
+#define KFS_S_IFIFO			0010000U
+
+#define KFS_NSEC_PER_SEC		1000000000U
+#define KFS_INODE_NSEC_MAX		(KFS_NSEC_PER_SEC - 1U)
+
+/*
+ * Inode unpack helpers shared by the kernel driver and host-side tests.
+ * Supported S_IFMT values match mkfs, fsck, and kernel create/mknod.
+ */
+static inline bool kfs_inode_mode_supported(__u32 mode)
+{
+	switch (mode & KFS_S_IFMT) {
+	case KFS_S_IFREG:
+	case KFS_S_IFDIR:
+	case KFS_S_IFCHR:
+	case KFS_S_IFBLK:
+	case KFS_S_IFIFO:
+	case KFS_S_IFSOCK:
+	case KFS_S_IFLNK:
+		return true;
+	default:
+		return false;
+	}
+}
+
+static inline bool kfs_inode_mode_is_dir(__u32 mode)
+{
+	return (mode & KFS_S_IFMT) == KFS_S_IFDIR;
+}
+
+/*
+ * Directories must stay within the kernel MLHT depth. Non-directories leave
+ * dir_depth unused: mkfs zeros the field, fsck does not require zero, so a
+ * non-zero value on a non-directory is not rejected here.
+ */
+static inline bool kfs_inode_dir_depth_valid(__u32 mode, __u32 dir_depth)
+{
+	if (!kfs_inode_mode_is_dir(mode))
+		return true;
+	return dir_depth <= KFS_DIR_MLHT_MAX_DEPTH;
+}
+
+/*
+ * On-disk nsec is an unsigned 32-bit field. Clamp into the timespec range
+ * [0, 999999999] rather than rejecting the inode: fsck does not treat
+ * out-of-range nsec as corrupt, and Linux VFS timestamps require a valid
+ * nanosecond component.
+ */
+static inline __u32 kfs_inode_clamp_nsec(__u32 nsec)
+{
+	return nsec > KFS_INODE_NSEC_MAX ? KFS_INODE_NSEC_MAX : nsec;
+}
 
 enum kfs_file_type {
 	KFS_FT_UNKNOWN	= 0,

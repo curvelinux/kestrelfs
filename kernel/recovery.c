@@ -742,6 +742,28 @@ static int kfs_rfr_advance_node_head(struct kfs_sb_info *sbi,
 
 	if (segno != old_segno) {
 		u64 ssa_csum = 0;
+		u8 dest_state;
+
+		/*
+		 * Drop alloc_mutex before sit_rwsem (Rank 9 before Rank 10).
+		 * Refuse to activate or wipe a destination that the writer
+		 * could not have opened for this node head. Checkpoint SIT
+		 * still shows post-CP successors as FREE/PREFREE.
+		 */
+		mutex_unlock(&cs->alloc_mutex);
+		if (segno >= sbi->segment_count_main)
+			return -EUCLEAN;
+		down_read(&sbi->sit_rwsem);
+		dest_state = sbi->sit_entries[segno].state;
+		up_read(&sbi->sit_rwsem);
+		if (!kfs_rfr_seg_reset_ok(dest_state))
+			return -EUCLEAN;
+
+		mutex_lock(&cs->alloc_mutex);
+		if (cs->segno != old_segno) {
+			mutex_unlock(&cs->alloc_mutex);
+			return -EUCLEAN;
+		}
 
 		if (old_segno < sbi->segment_count_main) {
 			u64 ssa_blk = sbi->ssa_blkaddr +
@@ -766,6 +788,10 @@ static int kfs_rfr_advance_node_head(struct kfs_sb_info *sbi,
 		mutex_unlock(&cs->alloc_mutex);
 
 		down_write(&sbi->sit_rwsem);
+		if (!kfs_rfr_seg_reset_ok(sbi->sit_entries[segno].state)) {
+			up_write(&sbi->sit_rwsem);
+			return -EUCLEAN;
+		}
 		if (old_segno < sbi->segment_count_main) {
 			struct kfs_seg_entry *old_se =
 				&sbi->sit_entries[old_segno];
@@ -996,6 +1022,27 @@ static int kfs_rfr_walk_head(struct kfs_sb_info *sbi, enum kfs_curseg_type head,
 					tx->tx_total = tx_total;
 				}
 			}
+		}
+
+		/*
+		 * Follow next_blkaddr only on a writer-legal node-head hop.
+		 * An illegal jump (sealed data segment, foreign ACTIVE head,
+		 * skipped offset, non-block-0 wrap) stops the chain here so
+		 * last_blkaddr stays inside a segment this head already owns
+		 * or legitimately opened.
+		 */
+		if (kfs_is_valid_main_blk(sbi, next_blkaddr)) {
+			u64 next_segno = kfs_blkaddr_to_seg(sbi, next_blkaddr);
+			u8 next_state;
+
+			down_read(&sbi->sit_rwsem);
+			next_state = sbi->sit_entries[next_segno].state;
+			up_read(&sbi->sit_rwsem);
+			if (!kfs_rfr_node_hop_ok(sbi->main_blkaddr,
+						 sbi->segment_count_main,
+						 blkaddr, next_blkaddr,
+						 next_state))
+				break;
 		}
 
 		blkaddr = next_blkaddr;

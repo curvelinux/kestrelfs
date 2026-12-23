@@ -26,7 +26,6 @@
 #include "kfs.h"
 
 #define KFS_DIR_INLINE_MAX_SLOTS	158U
-#define KFS_DIR_MLHT_MAX_DEPTH		16U
 #define KFS_DIR_BLOOM_BITS		(KFS_DIR_BLOOM_BYTES * 8U)
 #define KFS_DIR_BLOOM_MASK		(KFS_DIR_BLOOM_BITS - 1U)
 #define KFS_LINK_MAX			65000U
@@ -289,14 +288,15 @@ static int kfs_dir_read_blk(struct inode *dir, u64 lblock,
 	if (map.physical_blk == KFS_NULL_BLKADDR)
 		return -ENOENT;
 
-	if (lblock < map.logical_blk || lblock >= map.logical_blk + map.len) {
+	err = kfs_ext_map_pblk(sbi, &map, lblock, &phys_blk);
+	if (err) {
 		kfs_handle_error(sbi,
-				 "extent map mismatch on dir ino %llu lblock %llu (map %llu+%u)",
-				 (u64)dir->i_ino, lblock, map.logical_blk, map.len);
-		return -EUCLEAN;
+				 "extent map mismatch on dir ino %llu lblock %llu (map %llu+%u pblk %llu)",
+				 (u64)dir->i_ino, lblock, map.logical_blk, map.len,
+				 map.physical_blk);
+		return err == -ENOENT ? -EUCLEAN : err;
 	}
 
-	phys_blk = map.physical_blk + (lblock - map.logical_blk);
 	err = kfs_read_data_blk(sbi, phys_blk, blk);
 	if (err)
 		return err;
@@ -1656,6 +1656,11 @@ static const char *kfs_get_link(struct dentry *dentry, struct inode *inode,
 		err = kfs_ext_lookup(inode, 0, &map);
 		if (err || map.physical_blk == KFS_NULL_BLKADDR ||
 		    map.logical_blk != 0 || map.len == 0) {
+			kfree(target);
+			return ERR_PTR(err ? err : -EUCLEAN);
+		}
+		err = kfs_validate_ext_map(sbi, &map);
+		if (err || !kfs_is_valid_main_blk(sbi, map.physical_blk)) {
 			kfree(target);
 			return ERR_PTR(err ? err : -EUCLEAN);
 		}

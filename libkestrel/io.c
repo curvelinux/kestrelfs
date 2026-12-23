@@ -684,6 +684,23 @@ bool kfs_sb_validate_geometry(const struct kfs_super_block *sb,
 		set_sb_err(errbuf, errlen, "max_nid below KFS_FIRST_FREE_NID");
 		return false;
 	}
+	{
+		uint64_t max_nid = kfs_le64_to_cpu(sb->max_nid);
+		uint64_t nit_slot_blks =
+			(uint64_t)(seg_nit / 2U) * KFS_BLOCKS_PER_SEG;
+		uint64_t req_nit_blks;
+
+		/* Overflow-safe DIV_ROUND_UP(max_nid, 168) vs one NIT slot. */
+		if (max_nid > UINT64_MAX - (KFS_NIT_ENTRIES_PER_BLOCK - 1ULL)) {
+			set_sb_err(errbuf, errlen, "max_nid overflow computing NIT blocks");
+			return false;
+		}
+		req_nit_blks = kfs_div_round_up(max_nid, KFS_NIT_ENTRIES_PER_BLOCK);
+		if (req_nit_blks > nit_slot_blks) {
+			set_sb_err(errbuf, errlen, "NIT slot too small for max_nid");
+			return false;
+		}
+	}
 
 	return true;
 }
