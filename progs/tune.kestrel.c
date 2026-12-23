@@ -634,7 +634,7 @@ int main(int argc, char **argv)
 	uint64_t dev_bytes = 0;
 	int fd = -1, meta_fd = -1, opt, rc = 0;
 	bool mutate = false;
-	char err[128];
+	char err[128] = "";
 
 	memset(&opts, 0, sizeof(opts));
 

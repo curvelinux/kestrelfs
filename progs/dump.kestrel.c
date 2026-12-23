@@ -775,37 +775,73 @@ static int dump_rfr(const struct kfs_vol *vol)
 
 /* ---- Recursive tree dump ---- */
 
-struct tree_ctx {
+#define TREE_MAX_DEPTH		256U
+#define TREE_MAX_VISITED	65536U
+
+struct tree_walk {
 	const struct kfs_vol *vol;
-	const char           *prefix;
 	bool                  verify_data;
 	int                   errors;
+	uint64_t             *visited;
+	size_t                nr_visited;
+	size_t                cap_visited;
 };
 
-static int tree_walk_dir(const struct kfs_vol *vol, uint64_t dir_ino,
-			 const char *prefix, bool verify_data, int *errors);
+struct tree_ctx {
+	struct tree_walk *walk;
+	const char       *prefix;
+	unsigned          depth;
+};
+
+static int tree_walk_dir(struct tree_walk *walk, uint64_t dir_ino,
+			 const char *prefix, unsigned depth);
+
+static int tree_mark_visited(struct tree_walk *walk, uint64_t ino)
+{
+	for (size_t i = 0; i < walk->nr_visited; i++) {
+		if (walk->visited[i] == ino)
+			return -ELOOP;
+	}
+	if (walk->nr_visited >= TREE_MAX_VISITED)
+		return -E2BIG;
+	if (walk->nr_visited == walk->cap_visited) {
+		size_t ncap = walk->cap_visited ? walk->cap_visited * 2U : 64U;
+		uint64_t *tmp;
+
+		if (ncap > TREE_MAX_VISITED)
+			ncap = TREE_MAX_VISITED;
+		tmp = realloc(walk->visited, ncap * sizeof(*tmp));
+		if (!tmp)
+			return -ENOMEM;
+		walk->visited = tmp;
+		walk->cap_visited = ncap;
+	}
+	walk->visited[walk->nr_visited++] = ino;
+	return 0;
+}
 
 static int tree_entry_cb(const char *name, uint16_t name_len,
 			 uint64_t ino, uint8_t file_type, void *vctx)
 {
 	struct tree_ctx *ctx = (struct tree_ctx *)vctx;
+	struct tree_walk *walk = ctx->walk;
 	struct kfs_inode inode;
 	char full[4096];
 
 	snprintf(full, sizeof(full), "%s/%.*s", ctx->prefix, (int)name_len, name);
-	int ret = kfs_vol_read_inode(ctx->vol, ino, &inode);
+	int ret = kfs_vol_read_inode(walk->vol, ino, &inode);
 	if (ret < 0) {
 		printf("  ERR  ino=%-6llu %s (%s)\n",
 		       (unsigned long long)ino, full, strerror(-ret));
-		ctx->errors++;
+		walk->errors++;
 		return 0;
 	}
 
 	const char *status = "";
-	if (file_type == KFS_FT_REG_FILE && ctx->verify_data) {
-		if (verify_file_data(ctx->vol, &inode) < 0) {
+	if (file_type == KFS_FT_REG_FILE && walk->verify_data) {
+		if (verify_file_data(walk->vol, &inode) < 0) {
 			status = " [CSUM-ERR]";
-			ctx->errors++;
+			walk->errors++;
 		} else {
 			status = " [OK]";
 		}
@@ -819,29 +855,50 @@ static int tree_entry_cb(const char *name, uint16_t name_len,
 	       full, status);
 
 	if (file_type == KFS_FT_DIR)
-		tree_walk_dir(ctx->vol, ino, full, ctx->verify_data, &ctx->errors);
+		tree_walk_dir(walk, ino, full, ctx->depth + 1U);
 	return 0;
 }
 
-static int tree_walk_dir(const struct kfs_vol *vol, uint64_t dir_ino,
-			 const char *prefix, bool verify_data, int *errors)
+static int tree_walk_dir(struct tree_walk *walk, uint64_t dir_ino,
+			 const char *prefix, unsigned depth)
 {
 	struct kfs_inode dir;
-	int ret = kfs_vol_read_inode(vol, dir_ino, &dir);
+	int ret;
+
+	if (depth > TREE_MAX_DEPTH) {
+		printf("  ERR  ino=%-6llu %s [MAX DEPTH %u EXCEEDED — stopping walk]\n",
+		       (unsigned long long)dir_ino, prefix, TREE_MAX_DEPTH);
+		walk->errors++;
+		return -ELOOP;
+	}
+
+	ret = tree_mark_visited(walk, dir_ino);
+	if (ret == -ELOOP) {
+		printf("  ERR  ino=%-6llu %s [CYCLE DETECTED — stopping walk]\n",
+		       (unsigned long long)dir_ino, prefix);
+		walk->errors++;
+		return ret;
+	}
 	if (ret < 0) {
-		(*errors)++;
+		printf("  ERR  ino=%-6llu %s (%s)\n",
+		       (unsigned long long)dir_ino, prefix, strerror(-ret));
+		walk->errors++;
+		return ret;
+	}
+
+	ret = kfs_vol_read_inode(walk->vol, dir_ino, &dir);
+	if (ret < 0) {
+		walk->errors++;
 		return ret;
 	}
 	struct tree_ctx ctx = {
-		.vol = vol,
+		.walk = walk,
 		.prefix = prefix,
-		.verify_data = verify_data,
-		.errors = *errors,
+		.depth = depth,
 	};
-	ret = kfs_vol_readdir(vol, &dir, tree_entry_cb, &ctx);
-	*errors = ctx.errors;
+	ret = kfs_vol_readdir(walk->vol, &dir, tree_entry_cb, &ctx);
 	if (ret < 0)
-		(*errors)++;
+		walk->errors++;
 	return ret;
 }
 
@@ -1017,13 +1074,17 @@ int main(int argc, char **argv)
 	if (do_rfr && dump_rfr(&vol) != 0)
 		exit_code = 2;
 	if (do_tree) {
-		int errs = 0;
+		struct tree_walk walk = {
+			.vol = &vol,
+			.verify_data = verify_data,
+		};
+
 		printf("=== Directory Tree (root ino=%llu) ===\n",
 		       (unsigned long long)kfs_le64_to_cpu(vol.sb.root_ino));
-		tree_walk_dir(&vol, kfs_le64_to_cpu(vol.sb.root_ino),
-			      "", verify_data, &errs);
-		if (errs > 0) {
-			printf("  Tree walk errors: %d\n", errs);
+		tree_walk_dir(&walk, kfs_le64_to_cpu(vol.sb.root_ino), "", 0);
+		free(walk.visited);
+		if (walk.errors > 0) {
+			printf("  Tree walk errors: %d\n", walk.errors);
 			exit_code = 2;
 		}
 	}
