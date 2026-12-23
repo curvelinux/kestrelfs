@@ -20,6 +20,7 @@ ABI_AUDIT="$SCRIPT_DIR/abi_audit"
 MODEL_CHK="$SCRIPT_DIR/protocol_model_check"
 FUZZER="$SCRIPT_DIR/corrupt_fuzzer"
 RFR_GEN_TEST="$SCRIPT_DIR/rfr_nid_gen_test"
+INODE_UNPACK_TEST="$SCRIPT_DIR/inode_unpack_validate"
 EXT_VALIDATE_TEST="$SCRIPT_DIR/ext_validate_test"
 RFR_HOP_TEST="$SCRIPT_DIR/rfr_node_hop_test"
 USERSPACE_HARDENING_TEST="$SCRIPT_DIR/userspace_hardening_test"
@@ -28,7 +29,7 @@ USERSPACE_HARDENING_TEST="$SCRIPT_DIR/userspace_hardening_test"
 if [ ! -x "$MKFS" ] || [ ! -x "$DUMP" ] || [ ! -x "$FSCK" ] || [ ! -x "$TUNE" ] || [ ! -x "$RESIZE" ]; then
     make -C "$REPO_ROOT" CC="${CC:-cc}" lib progs
 fi
-if [ ! -x "$ABI_AUDIT" ] || [ ! -x "$MODEL_CHK" ] || [ ! -x "$FUZZER" ] || [ ! -x "$RFR_GEN_TEST" ] || [ ! -x "$EXT_VALIDATE_TEST" ] || [ ! -x "$RFR_HOP_TEST" ] || [ ! -x "$USERSPACE_HARDENING_TEST" ]; then
+if [ ! -x "$ABI_AUDIT" ] || [ ! -x "$MODEL_CHK" ] || [ ! -x "$FUZZER" ] || [ ! -x "$RFR_GEN_TEST" ] || [ ! -x "$INODE_UNPACK_TEST" ] || [ ! -x "$EXT_VALIDATE_TEST" ] || [ ! -x "$RFR_HOP_TEST" ] || [ ! -x "$USERSPACE_HARDENING_TEST" ]; then
     make -C "$SCRIPT_DIR" CC="${CC:-cc}" all
 fi
 
@@ -39,6 +40,7 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 
 echo "=== [1/11] ABI layout & constant audit ==="
 "$ABI_AUDIT"
+"$INODE_UNPACK_TEST"
 
 echo "=== [2/11] Extent mapping validation helper ==="
 "$EXT_VALIDATE_TEST"
