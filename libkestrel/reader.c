@@ -4,6 +4,7 @@
  * data-CRC32C, and extended-attribute reader.
  */
 #include <errno.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -138,6 +139,38 @@ int kfs_vol_read_cp_pack(const struct kfs_dev *dev,
 		return -EUCLEAN;
 
 	bitmap_blocks = pack_blocks - 2U - active_ssa_blocks - orphan_blocks;
+
+	{
+		uint64_t seg_main = kfs_le64_to_cpu(sb->segment_count_main);
+		uint64_t max_nid = kfs_le64_to_cpu(sb->max_nid);
+		uint64_t sit_need_blks, nit_need_blks;
+		uint32_t min_sit_bytes, min_nit_bytes;
+		uint32_t max_sit_bytes, max_nit_bytes;
+
+		if (seg_main > UINT64_MAX - (KFS_SIT_ENTRIES_PER_BLOCK - 1ULL) ||
+		    max_nid > UINT64_MAX - (KFS_NIT_ENTRIES_PER_BLOCK - 1ULL))
+			return -EUCLEAN;
+
+		sit_need_blks = kfs_div_round_up(seg_main, KFS_SIT_ENTRIES_PER_BLOCK);
+		nit_need_blks = kfs_div_round_up(max_nid, KFS_NIT_ENTRIES_PER_BLOCK);
+		if (sit_need_blks > UINT32_MAX || nit_need_blks > UINT32_MAX)
+			return -EUCLEAN;
+
+		min_sit_bytes = (uint32_t)kfs_div_round_up(sit_need_blks, 8U);
+		min_nit_bytes = (uint32_t)kfs_div_round_up(nit_need_blks, 8U);
+		max_sit_bytes = (uint32_t)kfs_div_round_up(
+			kfs_sit_blocks_per_slot(sb), 8U);
+		max_nit_bytes = (uint32_t)kfs_div_round_up(
+			kfs_nit_blocks_per_slot(sb), 8U);
+
+		if (sit_bytes < min_sit_bytes || sit_bytes > max_sit_bytes ||
+		    nit_bytes < min_nit_bytes || nit_bytes > max_nit_bytes)
+			return -EUCLEAN;
+		if (bitmap_blocks == 0 &&
+		    (uint64_t)sit_bytes + (uint64_t)nit_bytes >
+		    KFS_CP_INLINE_BITMAP_BYTES)
+			return -EUCLEAN;
+	}
 
 	sit_bm = calloc(1, sit_bytes ? sit_bytes : 1U);
 	nit_bm = calloc(1, nit_bytes ? nit_bytes : 1U);

@@ -182,6 +182,8 @@ int kfs_write_meta_blk(struct kfs_sb_info *sbi, u64 blkaddr, const void *buf,
 
 int kfs_read_data_blk(struct kfs_sb_info *sbi, u64 blkaddr, void *buf)
 {
+	if (!kfs_is_valid_main_blk(sbi, blkaddr))
+		return -EUCLEAN;
 	return kfs_rw_blk(sbi, kfs_data_bdev(sbi), blkaddr, buf,
 			  REQ_OP_READ | REQ_SYNC, false);
 }
@@ -189,6 +191,8 @@ int kfs_read_data_blk(struct kfs_sb_info *sbi, u64 blkaddr, void *buf)
 int kfs_write_data_blk(struct kfs_sb_info *sbi, u64 blkaddr, const void *buf,
 		       blk_opf_t opf)
 {
+	if (!kfs_is_valid_main_blk(sbi, blkaddr))
+		return -EUCLEAN;
 	return kfs_rw_blk(sbi, kfs_data_bdev(sbi), blkaddr, (void *)buf,
 			  opf, true);
 }
