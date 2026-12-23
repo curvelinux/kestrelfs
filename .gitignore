@@ -35,6 +35,7 @@ tests/fsstress_kestrel
 tests/crash_workload
 tests/powerfail_sim
 tests/protocol_model_check
+tests/rfr_node_hop_test
 
 # Test images & editor backups
 *.img

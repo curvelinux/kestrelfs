@@ -20,12 +20,13 @@ ABI_AUDIT="$SCRIPT_DIR/abi_audit"
 MODEL_CHK="$SCRIPT_DIR/protocol_model_check"
 FUZZER="$SCRIPT_DIR/corrupt_fuzzer"
 RFR_GEN_TEST="$SCRIPT_DIR/rfr_nid_gen_test"
+RFR_HOP_TEST="$SCRIPT_DIR/rfr_node_hop_test"
 
 # Build missing userspace tools or test binaries if needed.
 if [ ! -x "$MKFS" ] || [ ! -x "$DUMP" ] || [ ! -x "$FSCK" ] || [ ! -x "$TUNE" ] || [ ! -x "$RESIZE" ]; then
     make -C "$REPO_ROOT" CC="${CC:-cc}" lib progs
 fi
-if [ ! -x "$ABI_AUDIT" ] || [ ! -x "$MODEL_CHK" ] || [ ! -x "$FUZZER" ] || [ ! -x "$RFR_GEN_TEST" ]; then
+if [ ! -x "$ABI_AUDIT" ] || [ ! -x "$MODEL_CHK" ] || [ ! -x "$FUZZER" ] || [ ! -x "$RFR_GEN_TEST" ] || [ ! -x "$RFR_HOP_TEST" ]; then
     make -C "$SCRIPT_DIR" CC="${CC:-cc}" all
 fi
 
@@ -34,13 +35,13 @@ mkdir -p "$BASE_TMP"
 WORK_DIR="$(mktemp -d "$BASE_TMP/kestrel_userspace_suite.XXXXXX")"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
-echo "=== [1/8] ABI layout & constant audit ==="
+echo "=== [1/9] ABI layout & constant audit ==="
 "$ABI_AUDIT"
 
-echo "=== [2/8] Crash-protocol model checker ==="
+echo "=== [2/9] Crash-protocol model checker ==="
 "$MODEL_CHK"
 
-echo "=== [3/8] Golden mkfs -d / fsck / dump parity (-H 6, -H 4, -H 2, ^data_csum) ==="
+echo "=== [3/9] Golden mkfs -d / fsck / dump parity (-H 6, -H 4, -H 2, ^data_csum) ==="
 SRC="$WORK_DIR/tree"
 mkdir -p "$SRC/sub/deep" "$SRC/mlht_dir"
 printf 'inline-kestrel-payload\n' > "$SRC/inline.txt"
@@ -74,7 +75,7 @@ for prof in "H6:-H 6 -O data_csum" "H4:-H 4 -O data_csum" "H2:-H 2 -O data_csum"
     echo "  [PASS] profile $name"
 done
 
-echo "=== [4/8] Superblock SB0 wipe & mirror heal ==="
+echo "=== [4/9] Superblock SB0 wipe & mirror heal ==="
 IMG="$WORK_DIR/vol_H6.img"
 dd if=/dev/zero of="$IMG" bs=1 count=3072 seek=1024 conv=notrunc status=none
 set +e
@@ -89,7 +90,7 @@ fi
 "$DUMP" -s -c -V "$IMG" >/dev/null
 echo "  [PASS] SB0 mirror heal verified"
 
-echo "=== [5/8] tune.kestrel (-L, -U random --rekey) & offline resize.kestrel (64M -> 128M) ==="
+echo "=== [5/9] tune.kestrel (-L, -U random --rekey) & offline resize.kestrel (64M -> 128M) ==="
 "$TUNE" -L KESTREL_QA -U random --rekey "$IMG" >/dev/null
 "$FSCK" -n -f --verify-data "$IMG" >/dev/null
 "$DUMP" -a -t -V "$IMG" >/dev/null
@@ -101,7 +102,7 @@ truncate -s 128M "$IMG"
 cmp -s "$SRC/sub/deep/big_csum.bin" "$WORK_DIR/extracted_resized.bin"
 echo "  [PASS] tune --rekey & resize 64M->128M verified"
 
-echo "=== [6/8] 1-bit data CRC32C bitrot detection ==="
+echo "=== [6/9] 1-bit data CRC32C bitrot detection ==="
 BITROT_SRC="$WORK_DIR/bitrot_src"
 mkdir -p "$BITROT_SRC"
 CANARY="KESTREL_USERSPACE_BITROT_CANARY_0x7E4A19C3"
@@ -143,7 +144,7 @@ if [ $(( RC & 4 )) -eq 0 ]; then
 fi
 echo "  [PASS] 1-bit data bitrot caught by fsck --verify-data (rc=$RC)"
 
-echo "=== [7/8] 133-image adversarial corrupt_fuzzer against fsck (-n and -y) ==="
+echo "=== [7/9] 133-image adversarial corrupt_fuzzer against fsck (-n and -y) ==="
 FUZZ_BASE="$WORK_DIR/fuzz_base.img"
 FUZZ_OUT="$WORK_DIR/fuzz_out"
 mkdir -p "$FUZZ_OUT"
@@ -180,7 +181,7 @@ if [ "$TOTAL" -lt 100 ]; then
 fi
 echo "  [PASS] $TOTAL/$TOTAL corrupt images survived fsck -n and fsck -y (0 crashes, 0 hangs)"
 
-echo "=== [8/8] RFR replay of recycled PREFREE KFS_BLK_CSUM NID generation ==="
+echo "=== [8/9] RFR replay of recycled PREFREE KFS_BLK_CSUM NID generation ==="
 RFR_IMG="$WORK_DIR/rfr_nid_gen.img"
 truncate -s 64M "$RFR_IMG"
 "$MKFS" -f -q -H 6 -O data_csum -d "$SRC" "$RFR_IMG"
@@ -201,4 +202,8 @@ if grep -q "bad csum_nid_gen" "$WORK_DIR/rfr_fsck_y.log"; then
 fi
 "$FSCK" -n -f --verify-data "$RFR_IMG" >/dev/null
 echo "  [PASS] RFR prefree-NID gen bump replayed & verified cleanly"
-echo "=== ALL 8 KESTRELFS USERSPACE VERIFICATION SUITES PASSED ==="
+
+echo "=== [9/9] RFR node-head next_blkaddr hop policy ==="
+"$RFR_HOP_TEST"
+echo "  [PASS] writer-legal sequential and FREE/PREFREE wrap hops accepted; illegal hops rejected"
+echo "=== ALL 9 KESTRELFS USERSPACE VERIFICATION SUITES PASSED ==="
