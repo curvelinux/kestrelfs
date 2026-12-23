@@ -577,6 +577,31 @@ struct kfs_ext_node {
 KFS_STATIC_ASSERT(sizeof(struct kfs_ext_node) == 4096,
 		  "kfs_ext_node must be 4096B");
 
+/*
+ * True when a leaf sibling hop along nhdr.next_nid is well-formed.
+ *
+ * Writer-side leaf splits and mkfs packing keep sibling leaves in strictly
+ * increasing logical_blk order, unlink emptied leaves, and never point a
+ * leaf at itself. End-of-chain (next_nid == 0) is valid. A hop that repeats
+ * a NID, lands on an empty leaf, or fails to advance the key is a cycle or
+ * non-monotonic chain and must fail closed.
+ */
+static inline bool kfs_ext_sibling_hop_ok(__u64 cur_nid, __u64 next_nid,
+					  __u16 cur_entries, __u64 cur_last_lblk,
+					  __u16 next_entries,
+					  __u64 next_first_lblk)
+{
+	if (next_nid == KFS_INVALID_NID)
+		return true;
+	if (cur_nid == KFS_INVALID_NID || next_nid == cur_nid)
+		return false;
+	if (cur_entries == 0 || next_entries == 0)
+		return false;
+	if (cur_entries > KFS_EXT_LEAF_MAX || next_entries > KFS_EXT_LEAF_MAX)
+		return false;
+	return next_first_lblk > cur_last_lblk;
+}
+
 struct kfs_csum_block {
 	struct kfs_meta_hdr hdr;	/* [0..63]   KFS_BLK_CSUM */
 	__le32 csums[KFS_CSUM_PER_BLOCK]; /* [64..4095] Per-4KiB seeded CRC32C */
