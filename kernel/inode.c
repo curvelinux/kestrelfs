@@ -213,13 +213,18 @@ struct folio *kfs_node_folio_get(struct kfs_sb_info *sbi, u64 nid,
 	struct kfs_nit_cache_entry nit;
 	struct kfs_meta_hdr *hdr;
 	struct folio *folio;
+	unsigned long index;
 	void *buf;
 	int ret;
 
 	if (nid < KFS_ROOT_INO || nid >= sbi->max_nid)
 		return ERR_PTR(-EINVAL);
 
-	folio = filemap_grab_folio(sbi->node_inode->i_mapping, (pgoff_t)nid);
+	ret = kfs_nid_to_index(nid, &index);
+	if (ret)
+		return ERR_PTR(ret);
+
+	folio = filemap_grab_folio(sbi->node_inode->i_mapping, (pgoff_t)index);
 	if (IS_ERR(folio))
 		return folio;
 
@@ -431,12 +436,16 @@ struct inode *kfs_iget(struct super_block *sb, u64 ino)
 	struct inode *inode;
 	struct folio *folio;
 	const struct kfs_inode *raw;
+	unsigned long ino_idx;
 	int ret;
 
 	if (ino < KFS_ROOT_INO || ino >= sbi->max_nid)
 		return ERR_PTR(-ESTALE);
+	ret = kfs_nid_to_index(ino, &ino_idx);
+	if (ret)
+		return ERR_PTR(ret);
 
-	inode = iget_locked(sb, ino);
+	inode = iget_locked(sb, ino_idx);
 	if (!inode)
 		return ERR_PTR(-ENOMEM);
 	if (!(kfs_inode_state_read_once(inode) & I_NEW))
@@ -484,6 +493,7 @@ struct inode *kfs_new_inode(struct mnt_idmap *idmap, struct inode *dir,
 	struct folio *folio;
 	struct kfs_inode *raw;
 	struct timespec64 now;
+	unsigned long ino_idx;
 	u64 nid = 0;
 	u16 gen = 0;
 	int ret;
@@ -510,7 +520,13 @@ struct inode *kfs_new_inode(struct mnt_idmap *idmap, struct inode *dir,
 	}
 
 	ki = KFS_I(inode);
-	inode->i_ino = nid;
+	ret = kfs_nid_to_index(nid, &ino_idx);
+	if (ret) {
+		kfs_nid_free(sbi, nid);
+		iput(inode);
+		return ERR_PTR(ret);
+	}
+	inode->i_ino = ino_idx;
 	inode_init_owner(idmap, inode, dir, mode);
 	inode->i_blocks = 0;
 	i_size_write(inode, 0);

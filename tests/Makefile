@@ -13,7 +13,8 @@ LIBKESTREL_DIR := ../libkestrel
 LIBKESTREL_A   := $(LIBKESTREL_DIR)/libkestrel.a
 
 BINS := abi_audit corrupt_fuzzer rfr_nid_gen_test posix_torture fsx_kestrel \
-	fsstress_kestrel crash_workload powerfail_sim protocol_model_check
+	fsstress_kestrel crash_workload powerfail_sim protocol_model_check \
+	nid_index_bounds
 
 .PHONY: all check clean
 
@@ -24,6 +25,9 @@ $(LIBKESTREL_A):
 
 abi_audit: abi_audit.c ../include/kfs_format.h
 	$(CC) $(CPPFLAGS) $(C11FLAGS) -pedantic $(LDFLAGS) -o $@ abi_audit.c
+
+nid_index_bounds: nid_index_bounds.c ../include/kfs_format.h
+	$(CC) $(CPPFLAGS) $(C11FLAGS) -pedantic $(LDFLAGS) -o $@ nid_index_bounds.c
 
 corrupt_fuzzer: corrupt_fuzzer.c $(LIBKESTREL_A) ../include/kfs_format.h
 	$(CC) $(CPPFLAGS) -I$(LIBKESTREL_DIR) $(C11FLAGS) $(LDFLAGS) -o $@ corrupt_fuzzer.c $(LIBKESTREL_A)

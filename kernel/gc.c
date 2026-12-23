@@ -162,6 +162,7 @@ static int kfs_gc_move_node_block(struct kfs_sb_info *sbi, u64 nid,
 	struct kfs_nit_cache_entry nce;
 	struct folio *folio = NULL;
 	struct kfs_meta_hdr *hdr;
+	unsigned long node_index;
 	u64 new_blk = KFS_NULL_BLKADDR;
 	u64 next_blk = KFS_NULL_BLKADDR;
 	int ret;
@@ -182,7 +183,11 @@ static int kfs_gc_move_node_block(struct kfs_sb_info *sbi, u64 nid,
 	 * regress NIT to an older node version.
 	 */
 	if (sbi->node_inode) {
-		folio = __filemap_get_folio(sbi->node_inode->i_mapping, nid,
+		ret = kfs_nid_to_index(nid, &node_index);
+		if (ret)
+			goto out_cp;
+		folio = __filemap_get_folio(sbi->node_inode->i_mapping,
+					    node_index,
 					    FGP_LOCK | FGP_CREAT | FGP_NOWAIT |
 					    FGP_NOFS, GFP_NOFS);
 		if (IS_ERR(folio)) {

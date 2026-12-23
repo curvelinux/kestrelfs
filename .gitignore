@@ -28,6 +28,7 @@ resize.kestrel
 scrub.kestrel
 defrag.kestrel
 tests/abi_audit
+tests/nid_index_bounds
 tests/corrupt_fuzzer
 tests/posix_torture
 tests/fsx_kestrel

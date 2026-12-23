@@ -6,7 +6,9 @@ KestrelFS Administration Guide
 
 This guide covers building, installing, formatting, mounting, inspecting,
 repairing, tuning, resizing, scrubbing, defragmenting, and monitoring KestrelFS
-volumes on Linux 6.12 LTS through Linux 7.3+.
+volumes on Linux 6.12 LTS through Linux 7.3+. The kernel module requires a
+64-bit kernel because 48-bit Node IDs are indexed as unsigned long / pgoff_t
+values; userspace tools run on 32-bit and 64-bit hosts.
 
 
 Installation, DKMS & In-Tree Kernel Build

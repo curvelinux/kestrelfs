@@ -42,6 +42,19 @@
 #define KFS_DIR_BLOOM_BYTES	256U
 
 /*
+ * 48-bit NIDs are indexed by unsigned long (nit_xa), pgoff_t (node_inode
+ * page cache), and inode->i_ino. Those types are 32-bit on 32-bit kernels.
+ * Out-of-tree builds ignore Kconfig, so fail the compile rather than
+ * silently truncating. 64-bit out-of-tree make -C kernel is unaffected.
+ */
+static_assert(BITS_PER_LONG >= 64,
+	      "KestrelFS requires a 64-bit kernel (BITS_PER_LONG >= 64)");
+static_assert(sizeof(unsigned long) >= 8,
+	      "KestrelFS requires 64-bit unsigned long NID indices");
+static_assert(sizeof(pgoff_t) >= 8,
+	      "KestrelFS requires 64-bit pgoff_t node-cache indices");
+
+/*
  * Strict 11-level Lockdep hierarchy (outer -> inner, never inverted):
  *
  *  1. sb_start_write() / freeze protection
@@ -390,6 +403,19 @@ static inline bool kfs_is_shutdown(const struct kfs_sb_info *sbi)
 static inline bool kfs_inode_has_data_csum(const struct kfs_inode_info *ki)
 {
 	return (ki->i_flags & KFS_INODE_DATA_CSUM) != 0;
+}
+
+/*
+ * Convert a NID into the unsigned long / pgoff_t index used by nit_xa,
+ * node_inode folios, and VFS i_ino. Fail closed instead of truncating.
+ */
+static inline int kfs_nid_to_index(u64 nid, unsigned long *index_out)
+{
+	if (!kfs_nid_fits_index_bits(nid, BITS_PER_LONG) ||
+	    !kfs_nid_fits_index_bits(nid, (unsigned int)(sizeof(pgoff_t) * 8)))
+		return -EOVERFLOW;
+	*index_out = (unsigned long)nid;
+	return 0;
 }
 
 static inline void kfs_cow_io_enter(struct kfs_sb_info *sbi)

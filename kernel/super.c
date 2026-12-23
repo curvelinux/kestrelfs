@@ -1024,6 +1024,15 @@ static int kfs_fill_super(struct super_block *sb, struct fs_context *fc)
 
 	kfs_unpack_sb(sbi);
 
+	if (!kfs_max_nid_fits_index_bits(sbi->max_nid, BITS_PER_LONG) ||
+	    !kfs_max_nid_fits_index_bits(sbi->max_nid,
+					 (unsigned int)(sizeof(pgoff_t) * 8))) {
+		errorfc(fc, "max_nid %llu exceeds %u-bit NID index width",
+			sbi->max_nid, BITS_PER_LONG);
+		err = -EOVERFLOW;
+		goto out_meta_bdev;
+	}
+
 	lockdep_register_key(&sbi->meta_i_lock_key);
 	lockdep_register_key(&sbi->node_i_lock_key);
 	lockdep_keys_reg = true;

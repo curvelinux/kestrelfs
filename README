@@ -4,7 +4,10 @@ KestrelFS (kestrel)
 KestrelFS is a 64-bit, hybrid log-structured Linux filesystem engineered for
 flash media, deterministic crash recovery, and end-to-end metadata and optional
 data integrity. It supports Linux 6.12 LTS through Linux 7.3+ using modern VFS
-interfaces (fs_context, folio, and iomap with iomap_valid).
+interfaces (fs_context, folio, and iomap with iomap_valid). The kernel module
+requires a 64-bit kernel so 48-bit Node IDs fit in unsigned long xarray keys,
+pgoff_t node-cache indices, and VFS inode numbers; userspace tools remain
+portable across 32-bit and 64-bit hosts.
 
 
 Design Overview

@@ -2,6 +2,7 @@
 config KESTREL_FS
 	tristate "KestrelFS filesystem support"
 	depends on BLOCK
+	depends on 64BIT
 	select FS_IOMAP
 	select XXHASH
 	select CRC32
@@ -12,6 +13,10 @@ config KESTREL_FS
 	  checkpoints, transaction-ID Roll-Forward Recovery (RFR), seeded
 	  XXH64 metadata checksums, and optional per-4 KiB CRC32C data
 	  integrity.
+
+	  The kernel module requires a 64-bit kernel: 48-bit Node IDs are
+	  used as unsigned long xarray keys, pgoff_t node-cache indices,
+	  and VFS inode numbers.
 
 	  To compile this filesystem support as a module, choose M here: the
 	  module will be called kestrel.
